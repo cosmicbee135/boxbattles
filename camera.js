@@ -74,3 +74,125 @@ export class ThirdPersonCamera {
 
   /** Mouse look: only active while the pointer is locked to the game canvas. */
   _onMouseMove(event) {
+    if (document.pointerLockElement !== this.domElement) return;
+
+    // Blend sensitivity down while aiming so fine adjustments are easier.
+    const sensScale = 1 - (1 - CAMERA_CONFIG.adsSensitivityScale) * this.aimBlend;
+    const sens = CAMERA_CONFIG.sensitivity * sensScale;
+
+    // Moving the mouse right (positive movementX) should turn right, which is negative yaw.
+    this.yaw -= event.movementX * sens;
+    // Moving the mouse down (positive movementY) should look down, which is negative pitch.
+    this.pitch -= event.movementY * sens;
+
+    // Clamp pitch so the camera can never flip over the top or bottom.
+    const limit = CAMERA_CONFIG.pitchLimit;
+    this.pitch = Math.max(-limit, Math.min(limit, this.pitch));
+
+    // Keep yaw in [-PI, PI] so it never grows without bound.
+    this.yaw = Math.atan2(Math.sin(this.yaw), Math.cos(this.yaw));
+  }
+
+  /** Horizontal (XZ-plane) forward vector of the camera, used for camera-relative movement. */
+  getHorizontalForward(out) {
+    return out.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+  }
+
+  /** Horizontal right vector of the camera (forward rotated -90° around Y). */
+  getHorizontalRight(out) {
+    return out.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+  }
+
+  /**
+   * Per-frame camera update (runs at display refresh rate, after physics interpolation).
+   * @param {number} dt - frame delta in seconds
+   * @param {THREE.Vector3} feetPosition - interpolated player feet position
+   * @param {{aiming:boolean, sprinting:boolean, crouched:boolean}} state
+   */
+  update(dt, feetPosition, state) {
+    const cfg = CAMERA_CONFIG;
+
+    // Frame-rate independent exponential smoothing factor: 1 - e^(-k*dt).
+    const blendK = 1 - Math.exp(-cfg.blendSpeed * dt);
+    this.aimBlend += ((state.aiming ? 1 : 0) - this.aimBlend) * blendK;
+    this.crouchBlend += ((state.crouched ? 1 : 0) - this.crouchBlend) * blendK;
+
+    // Linearly interpolate every offset component between hip and ADS presets.
+    const a = this.aimBlend;
+    const side = THREE.MathUtils.lerp(cfg.hip.side, cfg.ads.side, a);
+    const height = THREE.MathUtils.lerp(cfg.hip.height, cfg.ads.height, a) - cfg.crouchDrop * this.crouchBlend;
+    const distance = THREE.MathUtils.lerp(cfg.hip.distance, cfg.ads.distance, a);
+
+    // Pivot ("shoulder" anchor) sits directly above the player's feet at camera height.
+    // Using the player's centerline guarantees the collision ray starts inside the player capsule,
+    // so a wall right next to the player's shoulder is still detected.
+    this.pivot.set(feetPosition.x, feetPosition.y + height, feetPosition.z);
+
+    // Build the camera orientation from yaw and pitch (YXZ order => no roll, FPS-style).
+    this._euler.set(this.pitch, this.yaw, 0, 'YXZ');
+    this._quaternion.setFromEuler(this._euler);
+
+    // Desired offset in camera-local space: +X is right, +Z is behind the camera.
+    // Rotating it by the camera quaternion makes the camera orbit around the pivot as we look.
+    this._offset.set(side, 0, distance).applyQuaternion(this._quaternion);
+    const desiredLength = this._offset.length();
+    this._direction.copy(this._offset).divideScalar(desiredLength);
+
+    // --- Camera collision ---
+    // Cast a ray from the pivot toward the desired camera position. If terrain or a build piece
+    // is in the way, shorten the boom so the camera stays in front of the obstruction.
+    this._ray.origin.x = this.pivot.x;
+    this._ray.origin.y = this.pivot.y;
+    this._ray.origin.z = this.pivot.z;
+    this._ray.dir.x = this._direction.x;
+    this._ray.dir.y = this._direction.y;
+    this._ray.dir.z = this._direction.z;
+
+    const hit = this.world.castRay(
+      this._ray,
+      desiredLength + cfg.collisionPadding, // look slightly past the camera so the near plane never clips
+      true, // solid: a ray starting inside a shape reports a hit at t=0
+      undefined,
+      undefined,
+      this.excludedCollider // ignore the player's own capsule
+    );
+
+    let allowedLength = desiredLength;
+    if (hit) {
+      // Rapier renamed `toi` to `timeOfImpact`; support both versions.
+      const toi = hit.timeOfImpact ?? hit.toi;
+      allowedLength = Math.max(cfg.minDistance, Math.min(desiredLength, toi - cfg.collisionPadding));
+    }
+
+    // Snap inward instantly (never show a clipped frame), but ease back outward smoothly.
+    if (allowedLength < this.currentLength) {
+      this.currentLength = allowedLength;
+    } else {
+      this.currentLength += (allowedLength - this.currentLength) * (1 - Math.exp(-cfg.recoverSpeed * dt));
+    }
+    this.distanceToPivot = this.currentLength;
+
+    // Final camera transform: pivot + direction * collision-safe length.
+    this.camera.position.copy(this.pivot).addScaledVector(this._direction, this.currentLength);
+    this.camera.quaternion.copy(this._quaternion);
+
+    // --- FOV ---
+    // Priority: ADS narrows (50°), sprint widens (82°), otherwise base (75°).
+    let targetFov = cfg.fovBase;
+    if (state.sprinting) targetFov = cfg.fovSprint;
+    // Blend toward the ADS FOV using the same aim blend so offset and zoom move together.
+    targetFov = THREE.MathUtils.lerp(targetFov, cfg.fovAds, this.aimBlend);
+
+    const fovK = 1 - Math.exp(-cfg.fovSpeed * dt);
+    const newFov = this.camera.fov + (targetFov - this.camera.fov) * fovK;
+    // Only rebuild the projection matrix when the FOV actually changes noticeably.
+    if (Math.abs(newFov - this.camera.fov) > 0.001) {
+      this.camera.fov = newFov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  dispose() {
+    document.removeEventListener('mousemove', this._onMouseMove);
+  }
+}
