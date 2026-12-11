@@ -45,3 +45,4 @@ export default {
     strictPort: true
   }
 }
+https://localhost.co/5173
