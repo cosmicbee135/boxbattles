@@ -80,3 +80,299 @@ export class Player {
   /**
    * Rapier capsules are defined by the half-height of the cylindrical middle section,
    * excluding the hemispherical caps: halfHeight = (totalHeight - 2 * radius) / 2.
+   * Standing: (1.8 - 0.8) / 2 = 0.5. Crouching: (1.1 - 0.8) / 2 = 0.15.
+   */
+  _capsuleHalfHeight(totalHeight) {
+    return (totalHeight - 2 * PLAYER_CONFIG.radius) / 2;
+  }
+
+  // ---------- Setup ----------
+
+  _createPhysics() {
+    const { RAPIER, world } = this;
+    const cfg = PLAYER_CONFIG;
+
+    // Kinematic position-based body: we compute its motion ourselves and Rapier resolves collisions.
+    const bodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
+      this.position.x,
+      this.position.y,
+      this.position.z
+    );
+    this.body = world.createRigidBody(bodyDesc);
+
+    // Capsule collider whose center sits at half the player height above the feet.
+    const colliderDesc = RAPIER.ColliderDesc.capsule(this._capsuleHalfHeight(cfg.standHeight), cfg.radius)
+      .setTranslation(0, cfg.standHeight / 2, 0)
+      .setFriction(0);
+    this.collider = world.createCollider(colliderDesc, this.body);
+
+    // Character controller with a small skin offset (2cm) to avoid numerical jitter against surfaces.
+    this.controller = world.createCharacterController(0.02);
+    this.controller.setUp({ x: 0, y: 1, z: 0 });
+    // Ramps are ~36.87°, so allow climbing up to 50° and only slide on steeper slopes.
+    this.controller.setMaxSlopeClimbAngle(50 * DEG2RAD);
+    this.controller.setMinSlopeSlideAngle(55 * DEG2RAD);
+    // Autostep lets the player walk over floor edges and small ledges (up to 35cm) without jumping.
+    this.controller.enableAutostep(0.35, 0.2, false);
+    // Snap to ground keeps the player glued to ramps when walking down them at speed.
+    this.controller.enableSnapToGround(0.4);
+    this.controller.setSlideEnabled(true);
+  }
+
+  _createMesh(scene) {
+    const cfg = PLAYER_CONFIG;
+
+    // Root group positioned at the feet; rotated around Y to face movement or aim direction.
+    this.group = new THREE.Group();
+    // Pivot group scaled on Y when crouching so the whole body squashes down from the feet.
+    this.bodyPivot = new THREE.Group();
+    this.group.add(this.bodyPivot);
+
+    const bodyMaterial = new THREE.MeshStandardMaterial({ color: 0xe0803a, roughness: 0.6, metalness: 0.05 });
+    const darkMaterial = new THREE.MeshStandardMaterial({ color: 0x1d2630, roughness: 0.35, metalness: 0.3 });
+    const packMaterial = new THREE.MeshStandardMaterial({ color: 0x3f6b4a, roughness: 0.8 });
+
+    // CapsuleGeometry(radius, length) where length is the straight middle section (1.8 - 0.8 = 1.0).
+    const bodyMesh = new THREE.Mesh(
+      new THREE.CapsuleGeometry(cfg.radius, cfg.standHeight - 2 * cfg.radius, 6, 16),
+      bodyMaterial
+    );
+    bodyMesh.position.y = cfg.standHeight / 2; // capsule geometry is centered, so lift it onto the feet
+    bodyMesh.castShadow = true;
+
+    // Visor on the -Z side marks the "front" of the character (Three.js forward is -Z).
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.16, 0.12), darkMaterial);
+    visor.position.set(0, 1.5, -0.36);
+    visor.castShadow = true;
+
+    // Backpack on the +Z side makes the facing direction readable from behind.
+    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.6, 0.25), packMaterial);
+    pack.position.set(0, 1.15, 0.42);
+    pack.castShadow = true;
+
+    // Simple blocky rifle held at the right hip.
+    const gun = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 0.7), darkMaterial);
+    gun.position.set(0.36, 1.2, -0.3);
+    gun.castShadow = true;
+
+    this.bodyPivot.add(bodyMesh, visor, pack, gun);
+    this.group.position.copy(this.position);
+    scene.add(this.group);
+  }
+
+  // ---------- Crouch handling ----------
+
+  /** Resize the capsule collider. Because the body origin is at the feet, the feet never move. */
+  _setCrouched(crouched) {
+    const h = crouched ? PLAYER_CONFIG.crouchHeight : PLAYER_CONFIG.standHeight;
+    this.collider.setHalfHeight(this._capsuleHalfHeight(h));
+    // Re-center the capsule halfway up the new height so its bottom stays on the ground.
+    this.collider.setTranslationWrtParent({ x: 0, y: h / 2, z: 0 });
+    this.crouched = crouched;
+  }
+
+  /**
+   * Before standing up, cast short rays upward from the top of the crouched capsule.
+   * If anything is within the extra 0.7m needed to stand, stay crouched (prevents clipping into ceilings).
+   */
+  _hasHeadroom() {
+    const cfg = PLAYER_CONFIG;
+    const startY = this.position.y + cfg.crouchHeight - 0.05;
+    const needed = cfg.standHeight - cfg.crouchHeight + 0.1;
+    const r = cfg.radius * 0.75;
+    // Center ray plus four rays around the rim of the capsule.
+    const offsets = [
+      [0, 0],
+      [r, 0],
+      [-r, 0],
+      [0, r],
+      [0, -r],
+    ];
+    this._ray.dir.x = 0;
+    this._ray.dir.y = 1;
+    this._ray.dir.z = 0;
+    for (const [ox, oz] of offsets) {
+      this._ray.origin.x = this.position.x + ox;
+      this._ray.origin.y = startY;
+      this._ray.origin.z = this.position.z + oz;
+      const hit = this.world.castRay(this._ray, needed, true, undefined, undefined, this.collider);
+      if (hit) return false;
+    }
+    return true;
+  }
+
+  // ---------- Fixed-timestep simulation ----------
+
+  /**
+   * Advance the player by exactly one fixed physics step.
+   * Must be called BEFORE world.step() so the kinematic target is applied during that step.
+   * @param {number} dt - fixed timestep (1/60 s)
+   * @param {object} input - input state object from main.js
+   * @param {number} cameraYaw - camera yaw in radians, used for camera-relative movement
+   * @param {{aiming:boolean}} opts
+   */
+  fixedUpdate(dt, input, cameraYaw, opts) {
+    const cfg = PLAYER_CONFIG;
+    // Remember where we were so rendering can interpolate between the two most recent steps.
+    this.prevPosition.copy(this.position);
+
+    // --- Crouch state transitions ---
+    if (input.crouch && !this.crouched) {
+      this._setCrouched(true);
+    } else if (!input.crouch && this.crouched && this._hasHeadroom()) {
+      this._setCrouched(false);
+    }
+
+    // --- Camera-relative wish direction ---
+    // Camera forward on the XZ plane: (-sin yaw, 0, -cos yaw). Right: (cos yaw, 0, -sin yaw).
+    const fx = -Math.sin(cameraYaw);
+    const fz = -Math.cos(cameraYaw);
+    const rx = Math.cos(cameraYaw);
+    const rz = -Math.sin(cameraYaw);
+    const f = input.moveForward; // +1 W, -1 S
+    const s = input.moveRight; // +1 D, -1 A
+    let wishX = fx * f + rx * s;
+    let wishZ = fz * f + rz * s;
+    const wishLen = Math.hypot(wishX, wishZ);
+    if (wishLen > 1e-6) {
+      // Normalize so diagonal movement is not faster than straight movement.
+      wishX /= wishLen;
+      wishZ /= wishLen;
+    }
+
+    // --- Speed selection: crouch > sprint > walk. Sprint is cancelled by aiming or crouching. ---
+    this.sprinting = input.sprint && !this.crouched && !opts.aiming && wishLen > 1e-6;
+    let speed = cfg.walkSpeed;
+    if (this.crouched) speed = cfg.crouchSpeed;
+    else if (this.sprinting) speed = cfg.sprintSpeed;
+
+    // --- Horizontal velocity: exponential approach toward target for crisp but non-instant response ---
+    const accel = this.grounded ? cfg.groundAccel : cfg.airAccel;
+    const k = 1 - Math.exp(-accel * dt);
+    this.velocity.x += (wishX * speed - this.velocity.x) * k;
+    this.velocity.z += (wishZ * speed - this.velocity.z) * k;
+
+    // --- Jump timers (coyote time + input buffering make jumping feel reliable) ---
+    if (this.grounded) this.coyoteTimer = cfg.coyoteTime;
+    else this.coyoteTimer -= dt;
+
+    if (input.consumeJump()) this.jumpBufferTimer = cfg.jumpBufferTime;
+    else this.jumpBufferTimer -= dt;
+
+    // --- Gravity integration (semi-implicit Euler) ---
+    this.velocity.y += cfg.gravity * dt;
+    if (this.velocity.y < -cfg.maxFallSpeed) this.velocity.y = -cfg.maxFallSpeed;
+
+    // --- Jump: a buffered press + recent ground contact launches with the precomputed velocity ---
+    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
+      this.velocity.y = this.jumpVelocity;
+      this.jumpBufferTimer = 0;
+      this.coyoteTimer = 0;
+      this.grounded = false;
+    }
+
+    // --- Ask Rapier how far we can actually move this step without penetrating anything ---
+    this._desired.x = this.velocity.x * dt;
+    this._desired.y = this.velocity.y * dt;
+    this._desired.z = this.velocity.z * dt;
+    this.controller.computeColliderMovement(this.collider, this._desired);
+    const moved = this.controller.computedMovement();
+    this.grounded = this.controller.computedGrounded();
+
+    // Landing: cancel downward velocity so gravity starts fresh next step (keeps us glued to ground).
+    if (this.grounded && this.velocity.y < 0) this.velocity.y = 0;
+    // Head bump: if we wanted to go up but were blocked, kill upward velocity immediately.
+    if (this.velocity.y > 0 && moved.y < this._desired.y - 1e-4) this.velocity.y = 0;
+
+    // Apply the collision-corrected movement and hand it to Rapier as the kinematic target.
+    this.position.x += moved.x;
+    this.position.y += moved.y;
+    this.position.z += moved.z;
+    this.body.setNextKinematicTranslation(this.position);
+
+    // Fell off the island into the sea: respawn.
+    if (this.position.y < cfg.respawnY) this.teleport(this.spawnPoint);
+  }
+
+  /** Instantly move the player (no interpolation smear) and zero their velocity. */
+  teleport(point) {
+    this.position.copy(point);
+    this.prevPosition.copy(point);
+    this.renderPosition.copy(point);
+    this.velocity.set(0, 0, 0);
+    this.body.setTranslation({ x: point.x, y: point.y, z: point.z }, true);
+  }
+
+  /**
+   * Raise the player's feet to a given height. Used when a floor/ramp/roof is built
+   * underneath the player so they end up standing on top of it instead of inside it.
+   */
+  liftTo(y) {
+    if (y <= this.position.y) return;
+    this.position.y = y;
+    this.prevPosition.y = y;
+    this.renderPosition.y = y;
+    if (this.velocity.y < 0) this.velocity.y = 0;
+    this.body.setTranslation({ x: this.position.x, y, z: this.position.z }, true);
+  }
+
+  // ---------- Per-frame visuals ----------
+
+  /**
+   * Interpolate the rendered position and smoothly rotate/squash the mesh.
+   * @param {number} dt - frame delta
+   * @param {number} alpha - fraction (0..1) of the way between the last two physics steps
+   * @param {number} cameraYaw - camera yaw for aim-locked facing
+   * @param {boolean} lockToCamera - face camera yaw (aiming, building, firing) instead of movement
+   */
+  updateVisual(dt, alpha, cameraYaw, lockToCamera) {
+    // Linear interpolation between physics states removes stutter when display Hz != physics Hz.
+    this.renderPosition.lerpVectors(this.prevPosition, this.position, alpha);
+    this.group.position.copy(this.renderPosition);
+
+    // Smoothly squash the mesh height toward the collider height (crouch animation).
+    const hK = 1 - Math.exp(-14 * dt);
+    this.visualHeight += (this.height - this.visualHeight) * hK;
+    this.bodyPivot.scale.y = this.visualHeight / PLAYER_CONFIG.standHeight;
+
+    // Pick the facing target: camera yaw when locked, otherwise the direction of travel.
+    let targetYaw = this.facingYaw;
+    if (lockToCamera) {
+      targetYaw = cameraYaw;
+    } else {
+      const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+      // A velocity of (-sin y, -cos y) corresponds to yaw y, so yaw = atan2(-vx, -vz).
+      if (hSpeed > 0.3) targetYaw = Math.atan2(-this.velocity.x, -this.velocity.z);
+    }
+
+    // Rotate along the shortest arc: wrap the difference into [-PI, PI] first.
+    let diff = targetYaw - this.facingYaw;
+    diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+    const turnRate = lockToCamera ? 22 : 12;
+    this.facingYaw += diff * (1 - Math.exp(-turnRate * dt));
+    this.group.rotation.y = this.facingYaw;
+  }
+
+  /**
+   * World-space muzzle position of the held rifle, rotated by the given yaw.
+   * Used for parallax-corrected hitscan (the bullet leaves the gun, not the camera).
+   */
+  getMuzzlePosition(out, yaw) {
+    const scale = this.visualHeight / PLAYER_CONFIG.standHeight;
+    const lx = 0.36; // right of center
+    const ly = 1.2 * scale; // hip height, lowered when crouched
+    const lz = -0.7; // in front of the body
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
+    // Rotate the local (x, z) offset around Y: x' = x cos + z sin, z' = -x sin + z cos.
+    return out.set(
+      this.renderPosition.x + lx * c + lz * s,
+      this.renderPosition.y + ly,
+      this.renderPosition.z - lx * s + lz * c
+    );
+  }
+
+  setVisible(visible) {
+    this.group.visible = visible;
+  }
+}
