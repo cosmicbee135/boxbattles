@@ -1,4 +1,3 @@
-<link rel="stylesheet" href="./css/style.css">
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Player } from './player.js';
