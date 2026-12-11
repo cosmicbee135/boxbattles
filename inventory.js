@@ -94,3 +94,228 @@ export const ITEM_DEFS = {
     kind: 'consumable',
     held: 'consumable',
     rarity: 'rare',
+    icon: ICONS.shieldPotion,
+    useTime: 3.0,
+    effect: 'shield',
+    amount: 50,
+    cap: 100,
+    maxStack: 3,
+  },
+};
+
+export const SLOT_COUNT = 5; // inventory slots, not counting the harvesting tool
+
+/**
+ * Inventory: harvesting tool (index 0) + 5 slots (indices 1..5).
+ * Owns ammo, reloading and consumable channeling, and renders its own HUD row.
+ */
+export class Inventory {
+  constructor() {
+    // Starting loadout. Slot entries hold per-instance state (mag for guns, count for consumables).
+    this.slots = [
+      { id: 'rifle', mag: 30 },
+      { id: 'shotgun', mag: 5 },
+      { id: 'medkit', count: 2 },
+      { id: 'shieldPotion', count: 3 },
+      null, // empty slot
+    ];
+    this.pickaxeEntry = { id: 'pickaxe' };
+    this.ammo = { medium: 150, shells: 24 }; // shared reserve pools by ammo type
+
+    this.selected = 1; // 0 = harvesting tool, 1..5 = inventory slots
+    this.reloading = false;
+    this.reloadTimer = 0;
+    this.channel = null; // { def, entry, time } while a consumable is being used
+    this.dirty = true; // HUD needs re-rendering
+
+    this._buildHud();
+    this.render();
+  }
+
+  // ---------- Selection ----------
+
+  /** Entry at a HUD index (0 = harvesting tool). */
+  entryAt(index) {
+    return index === 0 ? this.pickaxeEntry : this.slots[index - 1];
+  }
+
+  get currentEntry() {
+    return this.entryAt(this.selected);
+  }
+
+  /** Item definition of the selected slot, or null for an empty slot. */
+  get currentDef() {
+    const entry = this.currentEntry;
+    return entry ? ITEM_DEFS[entry.id] : null;
+  }
+
+  select(index) {
+    if (index < 0 || index > SLOT_COUNT || index === this.selected) return;
+    this.cancelActions(); // swapping items cancels reloads and heals
+    this.selected = index;
+    this.dirty = true;
+  }
+
+  /** Mouse-wheel cycling. Skips empty slots and wraps around. */
+  cycle(direction) {
+    const total = SLOT_COUNT + 1;
+    let index = this.selected;
+    for (let n = 0; n < total; n++) {
+      index = (index + direction + total) % total;
+      if (this.entryAt(index)) {
+        this.select(index);
+        return;
+      }
+    }
+  }
+
+  cancelActions() {
+    if (this.reloading || this.channel) this.dirty = true;
+    this.reloading = false;
+    this.reloadTimer = 0;
+    this.channel = null;
+  }
+
+  // ---------- Guns ----------
+
+  consumeRound() {
+    const entry = this.currentEntry;
+    if (entry && entry.mag > 0) {
+      entry.mag -= 1;
+      this.dirty = true;
+    }
+  }
+
+  startReload() {
+    const def = this.currentDef;
+    const entry = this.currentEntry;
+    if (!def || def.kind !== 'gun' || this.reloading) return false;
+    if (entry.mag >= def.magSize || this.ammo[def.ammoType] <= 0) return false;
+    this.reloading = true;
+    this.reloadTimer = def.reloadTime;
+    this.dirty = true;
+    return true;
+  }
+
+  // ---------- Consumables ----------
+
+  /** Begin using the selected consumable if it would actually help. */
+  startChannel(health) {
+    const def = this.currentDef;
+    const entry = this.currentEntry;
+    if (!def || def.kind !== 'consumable' || this.channel || entry.count <= 0) return false;
+    const useful = def.effect === 'health' ? health.canHeal(def.cap) : health.canShield(def.cap);
+    if (!useful) return false;
+    this.channel = { def, entry, time: 0 };
+    return true;
+  }
+
+  /** Progress for the center-screen action bar, or null when idle. */
+  get action() {
+    if (this.reloading) {
+      const def = this.currentDef;
+      return { label: 'Reloading', t: 1 - this.reloadTimer / def.reloadTime };
+    }
+    if (this.channel) {
+      return { label: this.channel.def.name, t: this.channel.time / this.channel.def.useTime };
+    }
+    return null;
+  }
+
+  update(dt, health) {
+    // Reload finishes all at once: move as many rounds from reserve into the magazine as fit.
+    if (this.reloading) {
+      this.reloadTimer -= dt;
+      if (this.reloadTimer <= 0) {
+        const def = this.currentDef;
+        const entry = this.currentEntry;
+        const take = Math.min(def.magSize - entry.mag, this.ammo[def.ammoType]);
+        entry.mag += take;
+        this.ammo[def.ammoType] -= take;
+        this.reloading = false;
+        this.dirty = true;
+      }
+    }
+
+    // Consumable channel: apply the effect when the timer completes, then use up one item.
+    if (this.channel) {
+      const ch = this.channel;
+      ch.time += dt;
+      if (ch.time >= ch.def.useTime) {
+        if (ch.def.effect === 'health') health.heal(ch.def.amount, ch.def.cap);
+        else health.addShield(ch.def.amount, ch.def.cap);
+        ch.entry.count -= 1;
+        this.channel = null;
+        if (ch.entry.count <= 0) {
+          // Stack used up: clear the slot and fall back to the harvesting tool.
+          const slotIndex = this.slots.indexOf(ch.entry);
+          if (slotIndex >= 0) this.slots[slotIndex] = null;
+          this.selected = 0;
+        }
+        this.dirty = true;
+      }
+    }
+
+    if (this.dirty) this.render();
+  }
+
+  // ---------- HUD ----------
+
+  _buildHud() {
+    const container = document.getElementById('inventory');
+    container.innerHTML = '';
+    this.slotEls = [];
+    for (let index = 0; index <= SLOT_COUNT; index++) {
+      const slot = document.createElement('div');
+      slot.className = index === 0 ? 'inv-slot tool' : 'inv-slot';
+      slot.innerHTML = `<span class="inv-key">${index + 1}</span><span class="inv-icon"></span><span class="inv-count"></span>`;
+      container.appendChild(slot);
+      this.slotEls.push({
+        root: slot,
+        icon: slot.querySelector('.inv-icon'),
+        count: slot.querySelector('.inv-count'),
+        lastId: undefined,
+      });
+    }
+    this.nameEl = document.getElementById('item-name');
+    this.magEl = document.getElementById('ammo-mag');
+    this.reserveEl = document.getElementById('ammo-reserve');
+    this.ammoEl = document.getElementById('ammo');
+  }
+
+  render() {
+    this.dirty = false;
+    for (let index = 0; index <= SLOT_COUNT; index++) {
+      const els = this.slotEls[index];
+      const entry = this.entryAt(index);
+      const def = entry ? ITEM_DEFS[entry.id] : null;
+
+      els.root.classList.toggle('selected', index === this.selected);
+      els.root.classList.toggle('empty', !def);
+      els.root.style.setProperty('--rarity', def ? RARITY_COLORS[def.rarity] : 'transparent');
+
+      // Only swap the SVG markup when the item in this slot changes.
+      const id = entry ? entry.id : null;
+      if (els.lastId !== id) {
+        els.icon.innerHTML = def ? def.icon : '';
+        els.lastId = id;
+      }
+
+      let countText = '';
+      if (def && def.kind === 'gun') countText = String(entry.mag);
+      else if (def && def.kind === 'consumable') countText = `x${entry.count}`;
+      els.count.textContent = countText;
+    }
+
+    // Selected item name + ammo readout above the vitals.
+    const def = this.currentDef;
+    this.nameEl.textContent = def ? def.name : 'Empty';
+    if (def && def.kind === 'gun') {
+      this.ammoEl.style.display = '';
+      this.magEl.textContent = String(this.currentEntry.mag);
+      this.reserveEl.textContent = String(this.ammo[def.ammoType]);
+    } else {
+      this.ammoEl.style.display = 'none';
+    }
+  }
+}
