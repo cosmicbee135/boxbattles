@@ -1,4 +1,4 @@
-# islandshooter
+# boxbattles
 
 A lightweight, 60fps browser-based third-person tactical builder and shooter built with **Three.js**, **Rapier3D (WebAssembly)**, and **Vite**.
 
