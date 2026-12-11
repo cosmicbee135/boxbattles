@@ -83,3 +83,42 @@ export class Health {
   /** Back to spawn values (used after elimination). */
   reset() {
     this.health = this.startHealth;
+    this.shield = this.startShield;
+    this.trailHealth = this.health;
+    this.trailShield = this.shield;
+    this.trailDelay = 0;
+    this.flashTimer = 0;
+  }
+
+  update(dt) {
+    // After the delay, drain the trail toward the real value at a fixed 80 points per second.
+    this.trailDelay -= dt;
+    if (this.trailDelay <= 0) {
+      const drain = 80 * dt;
+      this.trailHealth = Math.max(this.health, this.trailHealth - drain);
+      this.trailShield = Math.max(this.shield, this.trailShield - drain);
+    }
+    this.flashTimer = Math.max(0, this.flashTimer - dt);
+    this._render();
+  }
+
+  /** Write a style/text value only when it changed (avoids layout work every frame). */
+  _set(key, el, prop, value) {
+    if (this._last[key] === value) return;
+    this._last[key] = value;
+    if (prop === 'text') el.textContent = value;
+    else el.style[prop] = value;
+  }
+
+  _render() {
+    const d = this.dom;
+    const pct = (v, max) => `${((v / max) * 100).toFixed(2)}%`;
+    this._set('hf', d.healthFill, 'width', pct(this.health, this.maxHealth));
+    this._set('ht', d.healthTrail, 'width', pct(this.trailHealth, this.maxHealth));
+    this._set('hv', d.healthValue, 'text', String(Math.ceil(this.health)));
+    this._set('sf', d.shieldFill, 'width', pct(this.shield, this.maxShield));
+    this._set('st', d.shieldTrail, 'width', pct(this.trailShield, this.maxShield));
+    this._set('sv', d.shieldValue, 'text', String(Math.ceil(this.shield)));
+    this._set('fl', d.flash, 'opacity', (this.flashTimer / 0.35).toFixed(3));
+  }
+}
