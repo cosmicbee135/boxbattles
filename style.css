@@ -36,6 +36,14 @@ body {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
 }
 
+/* Red vignette shown briefly when taking damage (opacity driven from JS) */
+#damage-flash {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: radial-gradient(ellipse at center, rgba(255, 0, 0, 0) 55%, rgba(200, 0, 0, 0.55) 100%);
+}
+
 #fps {
   position: absolute;
   top: 10px;
@@ -60,6 +68,14 @@ body {
 
 #mode-label.build {
   background: rgba(40, 140, 230, 0.55);
+}
+
+#controls-hint {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  font-size: 11px;
+  opacity: 0.6;
 }
 
 /* ---------- Crosshair: a zero-size anchor at screen center; lines are offset by --spread ---------- */
@@ -114,148 +130,10 @@ body {
   border-radius: 50%;
 }
 
-/* In Build Mode only the center dot remains so the blueprint is the main visual cue */
-#crosshair.build-mode .ch-line:not(.ch-dot) {
+/* Build mode, the harvesting tool and consumables only show the center dot */
+#crosshair.dot-only .ch-line:not(.ch-dot) {
   display: none;
 }
 
-/* Brief red flash when a shot damages a build piece */
+/* Brief red flash when a hit damages a build piece */
 #crosshair.hit .ch-line {
-  background: #ff4d4d;
-}
-
-/* ---------- Build bar ---------- */
-#build-bar {
-  position: absolute;
-  bottom: 54px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: none;
-  gap: 8px;
-}
-
-#build-bar.visible {
-  display: flex;
-}
-
-#build-bar .slot {
-  width: 74px;
-  padding: 8px 0 6px;
-  border-radius: 6px;
-  text-align: center;
-  background: rgba(0, 0, 0, 0.4);
-  border: 2px solid rgba(255, 255, 255, 0.15);
-}
-
-#build-bar .slot.active {
-  background: rgba(40, 140, 230, 0.55);
-  border-color: #9fd8ff;
-}
-
-#build-bar .key {
-  display: block;
-  font-size: 18px;
-  font-weight: 800;
-}
-
-#build-bar .name {
-  display: block;
-  font-size: 11px;
-  opacity: 0.85;
-}
-
-#rotate-label {
-  position: absolute;
-  bottom: 30px;
-  left: 50%;
-  transform: translateX(-50%);
-  font-size: 12px;
-  opacity: 0.85;
-  display: none;
-}
-
-#rotate-label.visible {
-  display: block;
-}
-
-#controls-hint {
-  position: absolute;
-  bottom: 8px;
-  left: 12px;
-  font-size: 11px;
-  opacity: 0.6;
-}
-
-/* ---------- Click-to-play overlay ---------- */
-#overlay {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: radial-gradient(ellipse at center, rgba(10, 30, 50, 0.7), rgba(5, 10, 20, 0.92));
-  cursor: pointer;
-  z-index: 10;
-}
-
-#overlay.hidden {
-  display: none;
-}
-
-#overlay .panel {
-  width: min(520px, 92vw);
-  padding: 28px 32px;
-  border-radius: 12px;
-  background: rgba(15, 28, 42, 0.92);
-  border: 1px solid rgba(159, 216, 255, 0.25);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
-  text-align: center;
-}
-
-#overlay h1 {
-  font-size: 30px;
-  letter-spacing: 0.04em;
-}
-
-#overlay .subtitle {
-  margin: 4px 0 18px;
-  opacity: 0.7;
-  font-size: 14px;
-}
-
-#play-button {
-  padding: 12px 40px;
-  font-size: 17px;
-  font-weight: 700;
-  color: #0b1620;
-  background: #9fd8ff;
-  border: none;
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-#play-button:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-
-#overlay .controls-grid {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 5px 16px;
-  margin-top: 22px;
-  text-align: left;
-  font-size: 13px;
-}
-
-#overlay .controls-grid span:nth-child(odd) {
-  font-weight: 700;
-  color: #9fd8ff;
-  white-space: nowrap;
-}
-
-#overlay .note {
-  margin-top: 16px;
-  font-size: 12px;
-  opacity: 0.6;
-}
