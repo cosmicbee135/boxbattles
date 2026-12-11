@@ -23,8 +23,7 @@ A lightweight, 60fps browser-based third-person tactical builder and shooter bui
 - **Bundler & Hosting:** Vite + Cloudflare Pages
 
 ## Local Setup
-```Your changes are already saved in the working tree, but they are not committed or pushed. From the repository folder, run npm install once, then npm run dev and open the local URL Vite prints (usually http://localhost:5173). To publish the changes, run git add -A, git commit -m "Fix game setup and browser references", then git push. npm run build checks the production build.
-```
+`Your changes are already saved in the working tree, but they are not committed or pushed. From the repository folder, run npm install once, then npm run dev and open the local URL Vite prints (usually http://localhost:5173). To publish the changes, run git add -A, git commit -m "Fix game setup and browser references", then git push. npm run build checks the production build.`
 
 ## Disclaimer
 This is an independent, original open-source project featuring 100% procedural geometry and custom assets. It is not affiliated with, endorsed by, or connected to any commercial game studio or existing intellectual property.
