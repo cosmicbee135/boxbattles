@@ -45,9 +45,15 @@ export class Player {
     this.coyoteTimer = 0;
     this.jumpBufferTimer = 0;
 
+    // Events read (and cleared) by main.js after the physics steps.
+    this.pendingLandingSpeed = 0; // downward speed at the moment of the hardest landing this frame
+    this.fellOut = false; // true after falling into the sea and being respawned
+
     // Visual state (updated at display rate).
     this.facingYaw = 0;
     this.visualHeight = PLAYER_CONFIG.standHeight;
+    this.heldKind = 'rifle'; // which placeholder item mesh is visible
+    this.swingTimer = 0; // > 0 while a harvesting-tool swing animation plays
 
     // Solve v = sqrt(2 * g * h) so the jump apex lands exactly at jumpHeight under our gravity.
     // sqrt(2 * 22 * 1.2) ≈ 7.27 m/s initial upward velocity.
@@ -150,14 +156,63 @@ export class Player {
     pack.position.set(0, 1.15, 0.42);
     pack.castShadow = true;
 
-    // Simple blocky rifle held at the right hip.
-    const gun = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 0.7), darkMaterial);
-    gun.position.set(0.36, 1.2, -0.3);
-    gun.castShadow = true;
+    // --- Held items: one placeholder per item kind, only one visible at a time ---
+    // Rifle: long thin box held at the right hip.
+    const rifle = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 0.7), darkMaterial);
+    rifle.position.set(0.36, 1.2, -0.3);
+    rifle.castShadow = true;
 
-    this.bodyPivot.add(bodyMesh, visor, pack, gun);
+    // Shotgun: shorter, chunkier barrel plus a pump grip underneath.
+    const shotgun = new THREE.Group();
+    const shotgunBody = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.16, 0.6), darkMaterial);
+    const pumpMaterial = new THREE.MeshStandardMaterial({ color: 0x7a4b2a, roughness: 0.8 });
+    const pump = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.08, 0.2), pumpMaterial);
+    pump.position.set(0, -0.11, -0.12);
+    shotgun.add(shotgunBody, pump);
+    shotgun.position.set(0.36, 1.2, -0.28);
+    shotgun.traverse((m) => (m.castShadow = true));
+
+    // Harvesting tool: handle + head inside a pivot at the right hand so it can swing around the wrist.
+    const pickaxe = new THREE.Group();
+    const handleMaterial = new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.85 });
+    const headMaterial = new THREE.MeshStandardMaterial({ color: 0xb8c2cc, roughness: 0.4, metalness: 0.6 });
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.8, 8), handleMaterial);
+    handle.position.y = 0.35; // handle extends upward from the hand
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 0.55), headMaterial);
+    head.position.set(0, 0.72, -0.05);
+    pickaxe.add(handle, head);
+    pickaxe.position.set(0.4, 1.0, -0.15);
+    pickaxe.rotation.x = -0.25; // resting pose: tilted slightly forward
+    pickaxe.traverse((m) => (m.castShadow = true));
+
+    // Consumable: small box held in front of the chest.
+    const consumable = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.16, 0.14),
+      new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.5 })
+    );
+    consumable.position.set(0.2, 1.15, -0.4);
+    consumable.castShadow = true;
+
+    this.heldMeshes = { rifle, shotgun, pickaxe, consumable };
+    this.pickaxePivot = pickaxe;
+
+    this.bodyPivot.add(bodyMesh, visor, pack, rifle, shotgun, pickaxe, consumable);
+    this.setHeldItem('rifle');
     this.group.position.copy(this.position);
     scene.add(this.group);
+  }
+
+  /** Show only the mesh for the held item kind ('rifle' | 'shotgun' | 'pickaxe' | 'consumable' | 'none'). */
+  setHeldItem(kind) {
+    if (kind === this.heldKind && this._heldInitialized) return;
+    this._heldInitialized = true;
+    this.heldKind = kind;
+    for (const key in this.heldMeshes) this.heldMeshes[key].visible = key === kind;
+  }
+
+  /** Start a harvesting-tool swing animation. */
+  swing() {
+    this.swingTimer = 0.35;
   }
 
   // ---------- Crouch handling ----------
@@ -215,6 +270,8 @@ export class Player {
     const cfg = PLAYER_CONFIG;
     // Remember where we were so rendering can interpolate between the two most recent steps.
     this.prevPosition.copy(this.position);
+    // Remember whether we started this step airborne, to detect the landing moment for fall damage.
+    const wasGrounded = this.grounded;
 
     // --- Crouch state transitions ---
     if (input.crouch && !this.crouched) {
@@ -279,6 +336,12 @@ export class Player {
     const moved = this.controller.computedMovement();
     this.grounded = this.controller.computedGrounded();
 
+    // Landing event: we were airborne and are now grounded. Record the impact speed (downward
+    // velocity just before touching down) so main.js can turn hard landings into fall damage.
+    if (!wasGrounded && this.grounded && this.velocity.y < 0) {
+      this.pendingLandingSpeed = Math.max(this.pendingLandingSpeed, -this.velocity.y);
+    }
+
     // Landing: cancel downward velocity so gravity starts fresh next step (keeps us glued to ground).
     if (this.grounded && this.velocity.y < 0) this.velocity.y = 0;
     // Head bump: if we wanted to go up but were blocked, kill upward velocity immediately.
@@ -290,8 +353,25 @@ export class Player {
     this.position.z += moved.z;
     this.body.setNextKinematicTranslation(this.position);
 
-    // Fell off the island into the sea: respawn.
-    if (this.position.y < cfg.respawnY) this.teleport(this.spawnPoint);
+    // Fell off the island into the sea: respawn and flag it so main.js can show the elimination banner.
+    if (this.position.y < cfg.respawnY) {
+      this.teleport(this.spawnPoint);
+      this.fellOut = true;
+    }
+  }
+
+  /** Returns the hardest landing speed since the last call (0 if none), then clears it. */
+  consumeLandingSpeed() {
+    const speed = this.pendingLandingSpeed;
+    this.pendingLandingSpeed = 0;
+    return speed;
+  }
+
+  /** Returns true once after falling into the sea. */
+  consumeFellOut() {
+    const fell = this.fellOut;
+    this.fellOut = false;
+    return fell;
   }
 
   /** Instantly move the player (no interpolation smear) and zero their velocity. */
@@ -300,6 +380,7 @@ export class Player {
     this.prevPosition.copy(point);
     this.renderPosition.copy(point);
     this.velocity.set(0, 0, 0);
+    this.pendingLandingSpeed = 0;
     this.body.setTranslation({ x: point.x, y: point.y, z: point.z }, true);
   }
 
@@ -351,6 +432,20 @@ export class Player {
     const turnRate = lockToCamera ? 22 : 12;
     this.facingYaw += diff * (1 - Math.exp(-turnRate * dt));
     this.group.rotation.y = this.facingYaw;
+
+    // Harvesting-tool swing: wind up backward, strike forward, then settle back to rest.
+    // Positive rotation.x tips the tool's top toward +Z (behind the player), negative swings it forward.
+    if (this.swingTimer > 0) {
+      this.swingTimer = Math.max(0, this.swingTimer - dt);
+      const t = 1 - this.swingTimer / 0.35; // 0 -> 1 over the swing
+      let angle;
+      if (t < 0.3) angle = THREE.MathUtils.lerp(-0.25, 0.9, t / 0.3); // wind-up
+      else if (t < 0.6) angle = THREE.MathUtils.lerp(0.9, -1.3, (t - 0.3) / 0.3); // strike
+      else angle = THREE.MathUtils.lerp(-1.3, -0.25, (t - 0.6) / 0.4); // recover
+      this.pickaxePivot.rotation.x = angle;
+    } else {
+      this.pickaxePivot.rotation.x = -0.25;
+    }
   }
 
   /**
