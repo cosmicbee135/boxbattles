@@ -23,9 +23,7 @@ A lightweight, 60fps browser-based third-person tactical builder and shooter bui
 - **Bundler & Hosting:** Vite + Cloudflare Pages
 
 ## Local Setup
-```bash
-npm install
-npm run dev
+```Your changes are already saved in the working tree, but they are not committed or pushed. From the repository folder, run npm install once, then npm run dev and open the local URL Vite prints (usually http://localhost:5173). To publish the changes, run git add -A, git commit -m "Fix game setup and browser references", then git push. npm run build checks the production build.
 ```
 
 ## Disclaimer
