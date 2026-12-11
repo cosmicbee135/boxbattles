@@ -27,3 +27,21 @@ A lightweight, 60fps browser-based third-person tactical builder and shooter bui
 
 ## Disclaimer
 This is an independent, original open-source project featuring 100% procedural geometry and custom assets. It is not affiliated with, endorsed by, or connected to any commercial game studio or existing intellectual property.
+
+How to Correctly Configure localhost:5173
+1. Install Node.js (18+)
+node -v
+npm -v
+2. Create a New Vite Project
+npm create vite@latest myapp
+cd myapp
+npm install
+3. Start the Dev Server
+npm run dev
+4. Customize the Port
+export default {
+  server: {
+    port: 5173,
+    strictPort: true
+  }
+}
